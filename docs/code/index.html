@@ -9,7 +9,7 @@
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="stylesheet" href="vendor/cm/lumina-cm.css">
-<link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="app.css?v=2">
 <script>
 try {
   var __p = JSON.parse(localStorage.getItem('lumina_code_prefs_v1') || 'null');
@@ -17,6 +17,7 @@ try {
   if (__p && __p.fontSize) document.documentElement.style.setProperty('--code-size', __p.fontSize + 'px');
 } catch (e) {}
 </script>
+<script>window.addEventListener("error",function(e){try{document.title="ERREUR JS: "+(e.message||"erreur")+" ligne "+(e.lineno||"?");}catch(x){}});window.addEventListener("unhandledrejection",function(e){try{document.title="ERREUR PROMESSE: "+(e.reason&&e.reason.message||e.reason);}catch(x){}});</script>
 </head>
 <body>
 
@@ -126,6 +127,6 @@ try {
 <script src="vendor/cm/codemirror.min.js"></script>
 <script src="vendor/cm/extras.min.js"></script>
 <script src="vendor/jszip.min.js"></script>
-<script src="app.js"></script>
+<script src="app.js?v=2"></script>
 </body>
 </html>

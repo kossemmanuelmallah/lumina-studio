@@ -714,6 +714,8 @@ function switchPvTab(tab) {
   $$('.pv-tab').forEach(function (b) { b.classList.toggle('active', b.getAttribute('data-pvt') === tab); });
   $('#previewFrame').style.display = tab === 'preview' ? 'block' : 'none';
   $('#consolePane').hidden = tab !== 'console';
+  $('#terminalPane').hidden = tab !== 'terminal';
+  if (tab === 'terminal') { setTimeout(function () { try { $('#termInput').focus(); } catch (e) {} }, 30); }
 }
 
 function getAttr(tag, name) {
@@ -856,6 +858,7 @@ function renderPreview() {
 }
 function runPreview() {
   $('#app').setAttribute('data-preview', 'open');
+  if (curPath && /\.py$/i.test(curPath)) { runPythonFile(curPath); return; }
   renderPreview();
 }
 
@@ -876,6 +879,350 @@ function luminaHint(cm) {
   return { list: list.slice(0, 40), from: CodeMirror.Pos(cur.line, cur.ch - prefix.length), to: cur };
 }
 
+/* ============================================================
+   Terminal intégré — shell virtuel du projet
+   ============================================================ */
+var termCwd = '';
+var termHist = [];
+var termHistPos = 0;
+var termBooted = false;
+
+function termPromptText() { return 'lumina ' + (termCwd ? '~/' + termCwd : '~') + ' $'; }
+function termUpdatePrompt() { var el = $('#termPrompt'); if (el) el.textContent = termPromptText(); }
+function termPrint(text, cls) {
+  var out = $('#termOut'); if (!out) return;
+  var d = document.createElement('div');
+  d.className = 'term-line' + (cls ? ' ' + cls : '');
+  d.textContent = text;
+  out.appendChild(d);
+  out.scrollTop = out.scrollHeight;
+}
+function termResolve(arg) {
+  if (arg === undefined || arg === null || arg === '') return termCwd;
+  var pth = String(arg).replace(/\\/g, '/').trim();
+  if (pth === '~' || pth === '/') return '';
+  if (pth.indexOf('~/') === 0) pth = pth.slice(2);
+  var parts = (pth.charAt(0) === '/' ? pth.slice(1) : (termCwd ? termCwd + '/' + pth : pth)).split('/');
+  var out = [];
+  for (var i = 0; i < parts.length; i++) { var s = parts[i]; if (!s || s === '.') continue; if (s === '..') { out.pop(); continue; } out.push(s); }
+  return out.join('/');
+}
+function termIsFolder(path) {
+  if (path === '') return true;
+  if (state.folders.indexOf(path) >= 0) return true;
+  var pre = path + '/';
+  return Object.keys(state.files).some(function (f) { return f.indexOf(pre) === 0; });
+}
+function termChildren(dir) {
+  var dirs = []; var files = [];
+  state.folders.forEach(function (f) { if (parentOf(f) === dir && dirs.indexOf(baseName(f)) < 0) dirs.push(baseName(f)); });
+  Object.keys(state.files).forEach(function (fp) { if (parentOf(fp) === dir) files.push(baseName(fp)); });
+  dirs.sort(); files.sort();
+  return { dirs: dirs, files: files };
+}
+function termTokenize(line) {
+  var out = []; var cur = ''; var q = null;
+  for (var i = 0; i < line.length; i++) {
+    var c = line.charAt(i);
+    if (q) { if (c === q) q = null; else cur += c; }
+    else if (c === '"' || c === "'") q = c;
+    else if (c === ' ' || c === '\t') { if (cur !== '') { out.push(cur); cur = ''; } }
+    else cur += c;
+  }
+  if (cur !== '') out.push(cur);
+  return out;
+}
+function termTouchView(path) {
+  if (docs[path]) { try { docs[path].setValue(state.files[path].c); } catch (e) {} }
+}
+function termRemoveFile(path) {
+  var wasActive = curPath === path;
+  var i = state.open.indexOf(path);
+  delete state.files[path]; delete docs[path];
+  if (i >= 0) state.open.splice(i, 1);
+  if (wasActive) {
+    curPath = ''; state.active = '';
+    if (state.open.length) openFile(state.open[Math.min(i, state.open.length - 1)]);
+    else { resetEditorBlank(); renderTabs(); renderTree(); }
+  } else { renderTabs(); renderTree(); }
+  saveState();
+}
+function termRemoveFolder(path) {
+  var pre = path + '/';
+  var wasActive = curPath.indexOf(pre) === 0;
+  Object.keys(state.files).forEach(function (fp) { if (fp.indexOf(pre) === 0) { delete state.files[fp]; delete docs[fp]; } });
+  state.open = state.open.filter(function (fp) { return fp.indexOf(pre) !== 0; });
+  state.folders = state.folders.filter(function (f) { return f !== path && f.indexOf(pre) !== 0; });
+  if (wasActive) { curPath = ''; state.active = ''; if (state.open.length) openFile(state.open[state.open.length - 1]); else { resetEditorBlank(); renderTabs(); renderTree(); } }
+  else { renderTabs(); renderTree(); }
+  saveState();
+}
+function termCopyFile(src, dest) {
+  var f = state.files[src]; if (!f) return '';
+  var target = termIsFolder(dest) ? (dest ? dest + '/' : '') + baseName(src) : dest;
+  state.files[target] = { t: f.t, c: f.c };
+  ensureFolder(parentOf(target));
+  return target;
+}
+function termHelp() {
+  var lines = [
+    'Commandes disponibles :',
+    '  ls [dossier]          lister le contenu du dossier',
+    '  cd <dossier>          changer de dossier (.. pour remonter, ~ pour la racine)',
+    '  pwd                   afficher le dossier courant',
+    "  cat <fichier>         afficher le contenu d'un fichier texte",
+    '  touch <fichier>       créer un fichier vide',
+    '  mkdir <dossier>       créer un dossier',
+    '  rm [-r] <chemin>      supprimer un fichier ou un dossier (-r pour un dossier)',
+    '  cp <src> <dest>       copier un fichier',
+    '  mv <src> <dest>       déplacer ou renommer',
+    '  echo <texte> > f      écrire dans un fichier (>> pour ajouter à la fin)',
+    "  tree [dossier]        afficher l'arborescence",
+    '  wc <fichier>          compter les lignes et les caractères',
+    "  open <fichier>        ouvrir le fichier dans l'éditeur",
+    '  run [fichier]         exécuter : HTML → aperçu, .py → Python',
+    '  theme [dark|light]    changer de thème',
+    '  clear                 effacer le terminal',
+    '  date · whoami         informations'
+  ];
+  lines.forEach(function (l) { termPrint(l); });
+}
+
+function termExec(line) {
+  line = String(line || '').trim();
+  if (!line) return;
+  termPrint(termPromptText() + ' ' + line, 'term-cmd');
+  var sp = line.indexOf(' ');
+  var cmd = (sp < 0 ? line : line.slice(0, sp)).toLowerCase();
+  var rest = sp < 0 ? '' : line.slice(sp + 1).trim();
+  var a = termTokenize(rest);
+  var i, t;
+
+  if (cmd === 'help' || cmd === '?') { termHelp(); return; }
+  if (cmd === 'clear' || cmd === 'cls') { $('#termOut').innerHTML = ''; return; }
+  if (cmd === 'pwd') { termPrint('/' + termCwd); return; }
+  if (cmd === 'whoami') { termPrint('lumina'); return; }
+  if (cmd === 'date') { termPrint(new Date().toLocaleString('fr-FR')); return; }
+
+  if (cmd === 'ls') {
+    t = termResolve(a[0]);
+    if (termIsFolder(t)) {
+      var ch = termChildren(t);
+      if (!ch.dirs.length && !ch.files.length) { termPrint('(dossier vide)', 'term-muted'); return; }
+      var names = ch.dirs.map(function (d) { return d + '/'; }).concat(ch.files);
+      termPrint(names.join('   '));
+    } else if (state.files[t]) termPrint(baseName(t));
+    else termPrint('ls: introuvable : ' + (a[0] || ''), 'term-err');
+    return;
+  }
+
+  if (cmd === 'cd') {
+    t = a[0] ? termResolve(a[0]) : '';
+    if (termIsFolder(t)) { termCwd = t; termUpdatePrompt(); }
+    else termPrint('cd: dossier introuvable : ' + (a[0] || ''), 'term-err');
+    return;
+  }
+
+  if (cmd === 'cat') {
+    if (!a[0]) { termPrint('cat: nom de fichier manquant', 'term-err'); return; }
+    t = termResolve(a[0]);
+    if (!state.files[t]) { termPrint('cat: fichier introuvable : ' + a[0], 'term-err'); return; }
+    if (state.files[t].t === 'img') { termPrint('[image] ' + baseName(t), 'term-muted'); return; }
+    String(state.files[t].c).split('\n').forEach(function (l) { termPrint(l); });
+    return;
+  }
+
+  if (cmd === 'touch') {
+    if (!a[0]) { termPrint('touch: nom de fichier manquant', 'term-err'); return; }
+    t = termResolve(a[0]);
+    if (!state.files[t]) { state.files[t] = { t: 'text', c: '' }; ensureFolder(parentOf(t)); saveState(); renderTree(); }
+    return;
+  }
+
+  if (cmd === 'mkdir') {
+    if (!a[0]) { termPrint('mkdir: nom de dossier manquant', 'term-err'); return; }
+    t = termResolve(a[0]);
+    if (!t) { termPrint('mkdir: nom invalide', 'term-err'); return; }
+    if (termIsFolder(t)) { termPrint('mkdir: existe déjà : ' + t, 'term-err'); return; }
+    ensureFolder(t); saveState(); renderTree();
+    return;
+  }
+
+  if (cmd === 'rm') {
+    var rec = false; var target = null;
+    for (i = 0; i < a.length; i++) { if (a[i] === '-r' || a[i] === '-rf' || a[i] === '-R') rec = true; else target = a[i]; }
+    if (!target) { termPrint('rm: chemin manquant', 'term-err'); return; }
+    t = termResolve(target);
+    if (state.files[t]) { termRemoveFile(t); return; }
+    if (termIsFolder(t) && t !== '') {
+      if (!rec) { termPrint('rm: ' + t + ' est un dossier (utilisez rm -r ' + t + ')', 'term-err'); return; }
+      termRemoveFolder(t); return;
+    }
+    termPrint('rm: introuvable : ' + target, 'term-err');
+    return;
+  }
+
+  if (cmd === 'cp') {
+    if (a.length < 2) { termPrint('cp: usage : cp <source> <destination>', 'term-err'); return; }
+    var s = termResolve(a[0]); var d = termResolve(a[1]);
+    if (!state.files[s]) { termPrint('cp: fichier introuvable : ' + a[0], 'term-err'); return; }
+    var created = termCopyFile(s, d);
+    saveState(); renderTree();
+    termPrint('copié vers ' + created, 'term-ok');
+    return;
+  }
+
+  if (cmd === 'mv') {
+    if (a.length < 2) { termPrint('mv: usage : mv <source> <destination>', 'term-err'); return; }
+    var s2 = termResolve(a[0]); var d2 = termResolve(a[1]);
+    if (!state.files[s2]) { termPrint('mv: fichier introuvable : ' + a[0], 'term-err'); return; }
+    if (d2 === s2) return;
+    var made = termCopyFile(s2, d2);
+    if (made) { termRemoveFile(s2); renderTree(); }
+    termPrint('déplacé vers ' + made, 'term-ok');
+    return;
+  }
+
+  if (cmd === 'echo') {
+    var red = -1;
+    for (i = 0; i < a.length; i++) { if (a[i] === '>' || a[i] === '>>') { red = i; break; } }
+    if (red < 0) { termPrint(a.join(' ')); return; }
+    var txt = a.slice(0, red).join(' ');
+    var file = a[red + 1];
+    if (!file) { termPrint('echo: fichier manquant après ' + a[red], 'term-err'); return; }
+    t = termResolve(file);
+    var prev = state.files[t] && state.files[t].t === 'text' ? state.files[t].c : '';
+    var nv = a[red] === '>>' ? prev + txt + '\n' : txt + '\n';
+    state.files[t] = { t: 'text', c: nv };
+    ensureFolder(parentOf(t));
+    termTouchView(t);
+    saveState(); renderTree(); updateStatus();
+    return;
+  }
+
+  if (cmd === 'tree') {
+    var rootT = a[0] ? termResolve(a[0]) : termCwd;
+    if (!termIsFolder(rootT)) { termPrint('tree: dossier introuvable', 'term-err'); return; }
+    termPrint('.' + (rootT ? '/' + rootT : ''), 'term-muted');
+    (function walkT(dir, indent) {
+      var c2 = termChildren(dir);
+      c2.dirs.forEach(function (nm) { termPrint(indent + '├─ ' + nm + '/'); walkT(dir ? dir + '/' + nm : nm, indent + '│  '); });
+      c2.files.forEach(function (nm) { termPrint(indent + '├─ ' + nm); });
+    })(rootT, '');
+    return;
+  }
+
+  if (cmd === 'wc') {
+    if (!a[0]) { termPrint('wc: fichier manquant', 'term-err'); return; }
+    t = termResolve(a[0]);
+    if (!state.files[t] || state.files[t].t !== 'text') { termPrint('wc: fichier texte introuvable : ' + a[0], 'term-err'); return; }
+    var c3 = String(state.files[t].c);
+    termPrint(c3.split('\n').length + ' ligne(s), ' + c3.length + ' caractère(s), ' + baseName(t));
+    return;
+  }
+
+  if (cmd === 'open') {
+    if (!a[0]) { termPrint('open: nom de fichier manquant', 'term-err'); return; }
+    t = termResolve(a[0]);
+    if (!state.files[t]) { termPrint('open: fichier introuvable : ' + a[0], 'term-err'); return; }
+    openFile(t);
+    termPrint('ouvert : ' + t, 'term-ok');
+    return;
+  }
+
+  if (cmd === 'run') {
+    if (a[0]) { t = termResolve(a[0]); if (!state.files[t]) { termPrint('run: fichier introuvable : ' + a[0], 'term-err'); return; } openFile(t); }
+    runPreview();
+    termPrint("exécution lancée — voir l'onglet Aperçu ou Console", 'term-ok');
+    return;
+  }
+
+  if (cmd === 'theme') {
+    if (a[0] === 'dark' || a[0] === 'light') { prefs.theme = a[0]; applyPrefs(); } else toggleTheme();
+    termPrint('thème : ' + prefs.theme, 'term-ok');
+    return;
+  }
+
+  termPrint('commande inconnue : ' + cmd + ' — tapez help', 'term-err');
+}
+
+function openTerminal() {
+  $('#app').setAttribute('data-preview', 'open');
+  switchPvTab('terminal');
+  termUpdatePrompt();
+  if (!termBooted) {
+    termBooted = true;
+    termPrint('Lumina Code — terminal du projet (shell virtuel).', 'term-muted');
+    termPrint('Tapez « help » pour la liste des commandes.', 'term-muted');
+  }
+  setTimeout(function () { try { $('#termInput').focus(); } catch (e) {} }, 60);
+}
+
+/* ============================================================
+   Exécution Python (Skulpt, chargé à la demande)
+   ============================================================ */
+var skulptState = 0;
+var skulptWaiters = [];
+var pyBuffer = '';
+
+function loadScriptOnce(src, cb) {
+  var s = document.createElement('script');
+  s.src = src; s.async = true;
+  s.onload = function () { cb(null); };
+  s.onerror = function () { cb('Échec du chargement de ' + src); };
+  document.head.appendChild(s);
+}
+function ensureSkulpt(cb) {
+  if (skulptState === 2) { cb(null); return; }
+  skulptWaiters.push(cb);
+  if (skulptState === 1) return;
+  skulptState = 1;
+  loadScriptOnce('vendor/skulpt.min.js', function (err) {
+    if (err) { skulptState = 0; var w1 = skulptWaiters; skulptWaiters = []; w1.forEach(function (f) { f(err); }); return; }
+    loadScriptOnce('vendor/skulpt-stdlib.js', function (err2) {
+      if (err2) { skulptState = 0; var w2 = skulptWaiters; skulptWaiters = []; w2.forEach(function (f) { f(err2); }); return; }
+      skulptState = 2; var w3 = skulptWaiters; skulptWaiters = []; w3.forEach(function (f) { f(null); });
+    });
+  });
+}
+function pyOut(text) {
+  pyBuffer += text;
+  if (pyBuffer.indexOf('\n') >= 0) {
+    var parts = pyBuffer.split('\n');
+    pyBuffer = parts.pop();
+    parts.forEach(function (l) { addConsole('log', l); });
+  }
+}
+function runPythonFile(path) {
+  var f = state.files[path]; if (!f || f.t !== 'text') { toast('Fichier introuvable.'); return; }
+  $('#app').setAttribute('data-preview', 'open');
+  switchPvTab('console');
+  clearConsole();
+  pyBuffer = '';
+  addConsole('info', '▶ Exécution Python de ' + baseName(path) + '…');
+  ensureSkulpt(function (err) {
+    if (err) { addConsole('error', 'Moteur Python indisponible : ' + err); return; }
+    try {
+      if (typeof Sk === 'undefined') throw new Error('Skulpt non chargé.');
+      Sk.configure({
+        output: pyOut,
+        read: function (x) {
+          if (Sk.builtinFiles === undefined || Sk.builtinFiles['files'][x] === undefined) throw new Error("Module introuvable : '" + x + "'");
+          return Sk.builtinFiles['files'][x];
+        },
+        __future__: Sk.python3,
+        execLimit: 8000
+      });
+      Sk.importMainWithBody('<stdin>', false, f.c, false);
+      if (pyBuffer) { addConsole('log', pyBuffer); pyBuffer = ''; }
+      addConsole('info', '✓ Exécution terminée.');
+    } catch (e) {
+      if (pyBuffer) { addConsole('log', pyBuffer); pyBuffer = ''; }
+      addConsole('error', (e && e.toString) ? e.toString() : String(e));
+    }
+  });
+}
+
 /* ---------------- Commandes (palette) ---------------- */
 function gotoLine() {
   ask('Aller à la ligne', '', 'numéro de ligne', 'Aller').then(function (v) {
@@ -887,6 +1234,8 @@ function gotoLine() {
 }
 
 var COMMANDS = [
+  { label: 'Ouvrir le terminal', hint: 'shell du projet', run: openTerminal },
+  { label: 'Exécuter le fichier Python', hint: '.py', run: function () { if (curPath && /\.py$/i.test(curPath)) runPreview(); else toast('Ouvrez un fichier .py'); } },
   { label: 'Exécuter l\'aperçu', hint: 'Ctrl+Entrée', run: function () { runPreview(); } },
   { label: 'Rechercher dans le fichier', hint: 'Ctrl+F', run: function () { editor.execCommand('findPersistent'); } },
   { label: 'Remplacer dans le fichier', hint: 'Ctrl+H', run: function () { editor.execCommand('replace'); } },
@@ -918,7 +1267,7 @@ function showAbout() {
     + '<h4>Raccourcis clavier</h4>'
     + '<ul><li>Ctrl+S : enregistrer</li><li>Ctrl+F / Ctrl+H : rechercher / remplacer</li><li>Ctrl+P et Ctrl+Maj+P : fichiers, commandes</li><li>Ctrl+Espace : suggestions</li><li>Ctrl+/ : commenter</li><li>Ctrl+Entrée : exécuter l\'aperçu</li></ul>'
     + '<h4>Langages reconnus</h4><p>HTML, CSS, JavaScript, JSX, TypeScript, JSON, Markdown, Python, PHP, SQL, XML, C, C++, Java, C#, Shell, YAML, Go, Rust, Lua.</p>'
-    + '<h4>Bon à savoir</h4><p>L\'aperçu exécute HTML, CSS, JavaScript et Markdown. Pour Python, PHP ou autre, vous pouvez écrire le code mais son exécution demande son environnement.</p>'
+    + '<h4>Bon à savoir</h4><p>L\'aperçu exécute HTML, CSS, JavaScript et Markdown ; un fichier .py s\'exécute avec Python (moteur Skulpt chargé à la demande, bibliothèques limitées). PHP et les autres langages restent en coloration seule. Le terminal (onglet Terminal) pilote les fichiers du projet : ls, cd, cat, mkdir, touch, echo, rm, mv, cp, tree, open, run, help.</p>'
     + '</div>');
 }
 
@@ -933,6 +1282,7 @@ function openMainMenu() {
     { icon: '📥', label: 'Importer un fichier', action: function () { $('#fileAny').click(); } },
     { icon: '💡', label: 'Autocomplétion', hint: 'Ctrl+Espace', action: function () { editor.execCommand('autocomplete'); } },
     { icon: '🔍', label: 'Rechercher dans le fichier', hint: 'Ctrl+F', action: function () { editor.execCommand('findPersistent'); } },
+    { icon: '⌨️', label: 'Ouvrir le terminal', hint: 'shell du projet', action: openTerminal },
     { icon: prefs.theme === 'dark' ? '☀️' : '🌙', label: prefs.theme === 'dark' ? 'Passer au thème clair' : 'Passer au thème sombre', action: toggleTheme },
     { icon: 'A−', label: 'Réduire le texte', action: function () { setFontSize(prefs.fontSize - 1); } },
     { icon: 'A+', label: 'Agrandir le texte', action: function () { setFontSize(prefs.fontSize + 1); } },
@@ -1022,6 +1372,27 @@ function bindEvents() {
   $('#fileZip').addEventListener('change', function (e) { var f = e.target.files && e.target.files[0]; if (f) doImportZip(f); e.target.value = ''; });
   $('#fileAny').addEventListener('change', function (e) { if (e.target.files && e.target.files.length) doImportFiles(e.target.files); e.target.value = ''; });
 
+  var termInput = $('#termInput');
+  if (termInput) {
+    termInput.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        var v = this.value; this.value = '';
+        if (v.trim()) { termHist.push(v); termHistPos = termHist.length; }
+        termExec(v);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (termHistPos > 0) { termHistPos--; this.value = termHist[termHistPos] || ''; }
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        if (termHistPos < termHist.length - 1) { termHistPos++; this.value = termHist[termHistPos] || ''; }
+        else { termHistPos = termHist.length; this.value = ''; }
+      }
+    });
+  }
+  var termOut = $('#termOut');
+  if (termOut) termOut.addEventListener('click', function () { try { $('#termInput').focus(); } catch (e) {} });
+
   window.addEventListener('message', function (e) { var dd = e.data; if (!dd || dd.__lumina !== true) return; addConsole(dd.lvl, dd.text); });
   document.addEventListener('keydown', function (e) {
     if (e.key === 'Escape') { if (!$('#sheet').hidden) closeSheet(); if (!$('#palette').hidden) closePalette(); if (!$('#dialog').hidden) dlgFinish(false); }
@@ -1031,13 +1402,14 @@ function bindEvents() {
 function init() {
   loadPrefs(); loadState();
   applyPrefs(); renderProject();
-  initEditor(); buildKeybar(); clearConsole();
+  initEditor(); buildKeybar(); clearConsole(); termUpdatePrompt();
   renderTree(); renderTabs();
   if (state.active && state.files[state.active]) openFile(state.active);
   else if (Object.keys(state.files).length) openFile(Object.keys(state.files)[0]);
   else resetEditorBlank();
   $('#app').setAttribute('data-sidebar', isSmallScreen() ? 'closed' : 'open');
   bindEvents();
+  if (location.hash === '#terminal') { try { openTerminal(); } catch (e) {} }
 }
 
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();

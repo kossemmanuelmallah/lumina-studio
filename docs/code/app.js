@@ -1610,7 +1610,7 @@ function ensureCSharp(cb) {
     try {
       var mod = await import(CS_ESM);
       var CS = mod.default || window.CSharpBrowserCompiler;
-      var comp = new CS({ runtimePath: CS_RT, basePath: CS_RT, autoInit: false });
+      var comp = new CS({ runtimePath: CS_RT, basePath: CS_RT, monoConfig: 'vendor/cs-mono-config.js', autoInit: false });
       await Promise.race([
         comp.init(),
         new Promise(function (_, rej) { setTimeout(function () { rej(new Error('délai de chargement dépassé (moteur C#)')); }, 240000); })

@@ -208,3 +208,15 @@ li.CodeMirror-hint-active{ background:var(--accent-strong); color:#fff; }
   #keybar{ display:none; }
   #app[data-sidebar="closed"] #sidebar{ display:none; }
 }
+
+/* ---------- Terminal ---------- */
+#terminalPane{ position:absolute; inset:0; display:flex; flex-direction:column; background:#070b12; }
+#termOut{ flex:1 1 auto; overflow:auto; padding:10px 12px; font-family:var(--mono); font-size:12.5px; line-height:1.5; color:#d7e3ff; }
+.term-line{ white-space:pre-wrap; word-break:break-word; }
+.term-cmd{ color:#8be9fd; }
+.term-muted{ color:#7b87a3; }
+.term-err{ color:#ff6b6b; }
+.term-ok{ color:#3ddc97; }
+.term-inputrow{ flex:none; display:flex; gap:8px; align-items:center; padding:8px 12px; border-top:1px solid #1c2433; background:#0b1018; }
+#termPrompt{ font-family:var(--mono); font-size:12.5px; color:#3ddc97; white-space:nowrap; }
+#termInput{ flex:1 1 auto; min-width:0; background:transparent; border:none; outline:none; color:#e6edff; font-family:var(--mono); font-size:13px; }

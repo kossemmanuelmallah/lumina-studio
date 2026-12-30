@@ -1624,23 +1624,28 @@ function ensureCSharp(cb) {
     }
   })();
 }
+var cboxPromise = null;
+function getClientBox() {
+  if (!cboxPromise) {
+    cboxPromise = import('https://cdn.jsdelivr.net/npm/clientbox@0.2.2/dist/index.js').then(function (m) { return new m.ClientBox(); });
+    cboxPromise.catch(function () { cboxPromise = null; });
+  }
+  return cboxPromise;
+}
 function runCSharpFile(path) {
   var f = state.files[path]; if (!f || f.t !== 'text') { toast('Fichier introuvable.'); return; }
   $('#app').setAttribute('data-preview', 'open');
   switchPvTab('console');
   clearConsole();
-  addConsole('info', '▶ Exécution C# de ' + baseName(path) + ' (Roslyn + .NET WebAssembly ; premier lancement : chargement du moteur)…');
-  ensureCSharp(function (err) {
-    if (err) { addConsole('error', 'Moteur C# indisponible : ' + err); return; }
-    Promise.resolve(csCompiler.run(f.c)).then(function (res) {
-      if (res && !res.success && res.compileLog && res.compileLog.length) {
-        res.compileLog.forEach(function (l) { if (String(l).trim()) addConsole('error', String(l)); });
-      }
-      if (res && res.output && res.output.length) res.output.forEach(function (l) { addConsole('log', String(l)); });
-      if (res && res.success) addConsole('info', '✓ Exécution C# terminée.');
-      else addConsole('error', (res && res.error) ? res.error : 'Compilation C# échouée.');
-    }).catch(function (e) { addConsole('error', (e && e.message) ? e.message : String(e)); });
-  });
+  addConsole('info', '▶ Exécution C# de ' + baseName(path) + ' (mode simplifié : transpileur C# → JavaScript)…');
+  getClientBox().then(function (box) {
+    return box.run('csharp', { files: { '/Program.cs': f.c }, entryPoint: '/Program.cs' });
+  }).then(function (res) {
+    if (res && res.stdout) flushLines(res.stdout);
+    if (res && res.stderr) { String(res.stderr).split('\n').forEach(function (l) { if (l.trim()) addConsole('error', l); }); }
+    if (res && res.error) addConsole('error', String(res.error));
+    else addConsole('info', '✓ Exécution C# terminée (mode simplifié).');
+  }).catch(function (e) { addConsole('error', 'Moteur C# indisponible : ' + (e && e.message ? e.message : e)); });
 }
 
 /* ---------------- Commandes (palette) ---------------- */

@@ -860,6 +860,9 @@ function runPreview() {
   $('#app').setAttribute('data-preview', 'open');
   if (curPath && /\.py$/i.test(curPath)) { runPythonFile(curPath); return; }
   if (curPath && /\.php$/i.test(curPath)) { runPhpFile(curPath); return; }
+  if (curPath && /\.(c|cc|cpp|cxx|h|hpp)$/i.test(curPath)) { runCFile(curPath); return; }
+  if (curPath && /\.lua$/i.test(curPath)) { runLuaFile(curPath); return; }
+  if (curPath && /\.js$/i.test(curPath)) { runJsFile(curPath); return; }
   renderPreview();
 }
 
@@ -984,6 +987,9 @@ function termHelp() {
     '  run [fichier]         exécuter : HTML → aperçu, .py → Python',
     '  python <fichier.py>   exécuter un fichier Python (moteur Skulpt)',
     '  php <fichier.php>     exécuter un fichier PHP (moteur php-wasm)',
+    '  gcc <fichier.c>       exécuter un fichier C/C++ (interpréteur JSCPP)',
+    '  lua <fichier.lua>     exécuter un fichier Lua (Fengari)',
+    '  node <fichier.js>     exécuter un fichier JavaScript (sans DOM)',
     '  git ...               init · status · add . · commit -m "..." · log · diff · branch · checkout · restore',
     '  theme [dark|light]    changer de thème',
     '  clear                 effacer le terminal',
@@ -1159,13 +1165,40 @@ function termExec(line) {
     return;
   }
 
+  if (cmd === 'gcc' || cmd === 'g++' || cmd === 'cc' || cmd === 'clang' || cmd === 'clang++') {
+    if (!a[0]) { termPrint(cmd + ': usage : ' + cmd + ' <fichier.c>', 'term-err'); return; }
+    t = termResolve(a[0]);
+    if (!state.files[t]) { termPrint(cmd + ': fichier introuvable : ' + a[0], 'term-err'); return; }
+    openFile(t); runCFile(t);
+    termPrint('exécution C/C++ lancée — résultat dans la Console', 'term-ok');
+    return;
+  }
+
+  if (cmd === 'lua') {
+    if (!a[0]) { termPrint('lua: usage : lua <fichier.lua>', 'term-err'); return; }
+    t = termResolve(a[0]);
+    if (!state.files[t]) { termPrint('lua: fichier introuvable : ' + a[0], 'term-err'); return; }
+    openFile(t); runLuaFile(t);
+    termPrint('exécution Lua lancée — résultat dans la Console', 'term-ok');
+    return;
+  }
+
+  if (cmd === 'node' || cmd === 'js') {
+    if (!a[0]) { termPrint(cmd + ': usage : ' + cmd + ' <fichier.js>', 'term-err'); return; }
+    t = termResolve(a[0]);
+    if (!state.files[t]) { termPrint(cmd + ': fichier introuvable : ' + a[0], 'term-err'); return; }
+    openFile(t); runJsFile(t);
+    termPrint('exécution JavaScript lancée — résultat dans la Console', 'term-ok');
+    return;
+  }
+
   if (cmd === 'pip' || cmd === 'pip3') {
     termPrint("pip : impossible dans le navigateur — le Python intégré (Skulpt) a une bibliothèque standard limitée (math, random, json, time…).", 'term-muted');
     return;
   }
 
-  if (cmd === 'npm' || cmd === 'npx' || cmd === 'node' || cmd === 'apt' || cmd === 'sudo' || cmd === 'make' || cmd === 'gcc') {
-    termPrint(cmd + " : pas de système d'exploitation ici — le terminal est virtuel et limité aux fichiers du projet, à Python et à PHP.", 'term-muted');
+  if (cmd === 'npm' || cmd === 'npx' || cmd === 'apt' || cmd === 'sudo' || cmd === 'make' || cmd === 'java' || cmd === 'javac' || cmd === 'dotnet' || cmd === 'cargo' || cmd === 'go' || cmd === 'ruby' || cmd === 'perl') {
+    termPrint(cmd + " : pas de système d'exploitation ici — le terminal est virtuel et limité aux fichiers du projet (HTML/CSS/JS, Python, PHP, C/C++, Lua).", 'term-muted');
     return;
   }
 
@@ -1442,6 +1475,111 @@ function gitExec(args) {
   termPrint('git ' + sub + ' : non pris en charge ici. Commandes : init, status, add, commit, log, diff, branch, checkout, restore.', 'term-err');
 }
 
+/* ============================================================
+   Exécution C / C++ (JSCPP, interpréteur en JavaScript, CDN jsDelivr)
+   ============================================================ */
+var cppState = 0;
+var cppWaiters = [];
+var JSCPP_CDN = 'https://cdn.jsdelivr.net/gh/felixhao28/JSCPP@gh-pages/dist/JSCPP.es5.min.js';
+
+function ensureJscpp(cb) {
+  if (cppState === 2) { cb(null); return; }
+  cppWaiters.push(cb);
+  if (cppState === 1) return;
+  cppState = 1;
+  loadScriptOnce(JSCPP_CDN, function (err) {
+    if (err || typeof JSCPP === 'undefined') { cppState = 0; var w = cppWaiters; cppWaiters = []; w.forEach(function (f) { f(err || 'JSCPP non chargé'); }); return; }
+    cppState = 2; var w2 = cppWaiters; cppWaiters = []; w2.forEach(function (f) { f(null); });
+  });
+}
+function flushLines(text) {
+  if (!text) return;
+  String(text).replace(/\r/g, '').split('\n').forEach(function (l) { addConsole('log', l); });
+}
+function runCFile(path) {
+  var f = state.files[path]; if (!f || f.t !== 'text') { toast('Fichier introuvable.'); return; }
+  $('#app').setAttribute('data-preview', 'open');
+  switchPvTab('console');
+  clearConsole();
+  addConsole('info', '▶ Exécution C/C++ de ' + baseName(path) + ' (interpréteur JSCPP)…');
+  ensureJscpp(function (err) {
+    if (err) { addConsole('error', 'Interpréteur C/C++ indisponible : ' + err); return; }
+    var out = '';
+    try {
+      var exitCode = JSCPP.run(f.c, '', { stdio: { write: function (s) { out += s; } }, unsigned_overflow: 'warn' });
+      flushLines(out);
+      addConsole('info', '✓ Exécution C/C++ terminée' + (exitCode === undefined ? '.' : ' (code ' + exitCode + ').'));
+    } catch (e) {
+      flushLines(out);
+      addConsole('error', (e && e.message) ? e.message : String(e));
+    }
+  });
+}
+
+/* ============================================================
+   Exécution Lua (Fengari, VM Lua en JavaScript, CDN jsDelivr)
+   ============================================================ */
+var luaState = 0;
+var luaWaiters = [];
+var FENGARI_CDN = 'https://cdn.jsdelivr.net/npm/fengari-web@0.1.4/dist/fengari-web.js';
+
+function ensureLua(cb) {
+  if (luaState === 2) { cb(null); return; }
+  luaWaiters.push(cb);
+  if (luaState === 1) return;
+  luaState = 1;
+  loadScriptOnce(FENGARI_CDN, function (err) {
+    if (err || typeof fengari === 'undefined') { luaState = 0; var w = luaWaiters; luaWaiters = []; w.forEach(function (f) { f(err || 'Fengari non chargé'); }); return; }
+    luaState = 2; var w2 = luaWaiters; luaWaiters = []; w2.forEach(function (f) { f(null); });
+  });
+}
+function runLuaFile(path) {
+  var f = state.files[path]; if (!f || f.t !== 'text') { toast('Fichier introuvable.'); return; }
+  $('#app').setAttribute('data-preview', 'open');
+  switchPvTab('console');
+  clearConsole();
+  addConsole('info', '▶ Exécution Lua de ' + baseName(path) + ' (Fengari)…');
+  ensureLua(function (err) {
+    if (err) { addConsole('error', 'Moteur Lua indisponible : ' + err); return; }
+    var oldLog = console.log;
+    console.log = function () { addConsole('log', Array.prototype.slice.call(arguments).map(String).join('\t')); };
+    try {
+      var chunk = fengari.load(f.c, baseName(path));
+      chunk();
+      addConsole('info', '✓ Exécution Lua terminée.');
+    } catch (e) {
+      addConsole('error', (e && e.message) ? e.message : String(e));
+    } finally {
+      console.log = oldLog;
+    }
+  });
+}
+
+/* ============================================================
+   Exécution JavaScript (sans DOM) : console.log capturé
+   ============================================================ */
+function runJsFile(path) {
+  var f = state.files[path]; if (!f || f.t !== 'text') { toast('Fichier introuvable.'); return; }
+  $('#app').setAttribute('data-preview', 'open');
+  switchPvTab('console');
+  clearConsole();
+  addConsole('info', '▶ Exécution JavaScript de ' + baseName(path) + '…');
+  var fmt = function (args) { return Array.prototype.slice.call(args).map(function (x) { try { return typeof x === 'object' ? JSON.stringify(x) : String(x); } catch (e) { return String(x); } }).join(' '); };
+  var fake = {
+    log: function () { addConsole('log', fmt(arguments)); },
+    info: function () { addConsole('log', fmt(arguments)); },
+    warn: function () { addConsole('warn', fmt(arguments)); },
+    error: function () { addConsole('error', fmt(arguments)); }
+  };
+  try {
+    var fn = new Function('console', f.c);
+    fn(fake);
+    addConsole('info', '✓ Exécution JavaScript terminée (sans DOM : pas de document ni d\'alert).');
+  } catch (e) {
+    addConsole('error', (e && e.stack) ? e.stack : String(e));
+  }
+}
+
 /* ---------------- Commandes (palette) ---------------- */
 function gotoLine() {
   ask('Aller à la ligne', '', 'numéro de ligne', 'Aller').then(function (v) {
@@ -1486,7 +1624,7 @@ function showAbout() {
     + '<h4>Raccourcis clavier</h4>'
     + '<ul><li>Ctrl+S : enregistrer</li><li>Ctrl+F / Ctrl+H : rechercher / remplacer</li><li>Ctrl+P et Ctrl+Maj+P : fichiers, commandes</li><li>Ctrl+Espace : suggestions</li><li>Ctrl+/ : commenter</li><li>Ctrl+Entrée : exécuter l\'aperçu</li></ul>'
     + '<h4>Langages reconnus</h4><p>HTML, CSS, JavaScript, JSX, TypeScript, JSON, Markdown, Python, PHP, SQL, XML, C, C++, Java, C#, Shell, YAML, Go, Rust, Lua.</p>'
-    + '<h4>Bon à savoir</h4><p>L\'aperçu exécute HTML, CSS, JavaScript et Markdown ; un fichier .py s\'exécute avec Python (moteur Skulpt chargé à la demande, bibliothèques limitées). PHP s\'exécute aussi (moteur php-wasm en WebAssembly, téléchargé au premier lancement). Un Git simplifié est intégré au terminal (git init, add, commit, log, diff, branch, checkout, restore) : dépôt local à ce navigateur, sans dépôt distant. Le terminal (onglet Terminal) pilote les fichiers du projet : ls, cd, cat, mkdir, touch, echo, rm, mv, cp, tree, open, run, help.</p>'
+    + '<h4>Bon à savoir</h4><p>L\'aperçu exécute HTML, CSS, JavaScript et Markdown ; un fichier .py s\'exécute avec Python (moteur Skulpt chargé à la demande, bibliothèques limitées). PHP s\'exécute aussi (moteur php-wasm en WebAssembly, téléchargé au premier lancement). Un Git simplifié est intégré au terminal (git init, add, commit, log, diff, branch, checkout, restore) : dépôt local à ce navigateur, sans dépôt distant. C/C++ s\'exécutent avec l\'interpréteur JSCPP (programmes courants ; pas tout le C++), Lua avec Fengari, et JavaScript seul avec node fichier.js. Le terminal (onglet Terminal) pilote les fichiers du projet : ls, cd, cat, mkdir, touch, echo, rm, mv, cp, tree, open, run, help.</p>'
     + '</div>');
 }
 

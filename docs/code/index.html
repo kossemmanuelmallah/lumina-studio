@@ -9,7 +9,7 @@
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="stylesheet" href="vendor/cm/lumina-cm.css">
-<link rel="stylesheet" href="app.css?v=2">
+<link rel="stylesheet" href="app.css?v=3">
 <script>
 try {
   var __p = JSON.parse(localStorage.getItem('lumina_code_prefs_v1') || 'null');
@@ -67,6 +67,7 @@ try {
           <div class="pv-tabs">
             <button class="pv-tab active" data-pvt="preview">Aperçu</button>
             <button class="pv-tab" data-pvt="console">Console <span id="consoleBadge" class="badge" hidden></span></button>
+            <button class="pv-tab" data-pvt="terminal">Terminal</button>
           </div>
           <div class="pv-actions">
             <button class="icon-btn sm" id="btnReload" title="Relancer l'aperçu" aria-label="Relancer">⟳</button>
@@ -78,6 +79,13 @@ try {
           <div id="consolePane" hidden>
             <div id="consoleOut"></div>
             <button id="btnClearConsole" class="side-link">Effacer la console</button>
+          </div>
+          <div id="terminalPane" hidden>
+            <div id="termOut"></div>
+            <div class="term-inputrow">
+              <span id="termPrompt">lumina ~ $</span>
+              <input id="termInput" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="tapez une commande (help)">
+            </div>
           </div>
         </div>
       </aside>
@@ -127,6 +135,6 @@ try {
 <script src="vendor/cm/codemirror.min.js"></script>
 <script src="vendor/cm/extras.min.js"></script>
 <script src="vendor/jszip.min.js"></script>
-<script src="app.js?v=2"></script>
+<script src="app.js?v=3"></script>
 </body>
 </html>

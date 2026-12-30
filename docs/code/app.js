@@ -303,7 +303,7 @@ function openFile(path) {
   $('#editorHost').style.visibility = 'visible';
   swapping = true;
   var d = docs[path];
-  if (!d) { d = CodeMirror.Doc(f.c, cmModeFor(path) || undefined, 'lumina'); docs[path] = d; }
+  if (!d) { d = CodeMirror.Doc(f.c, cmModeFor(path) || undefined); docs[path] = d; }
   editor.setOption('readOnly', false);
   editor.swapDoc(d);
   swapping = false;
@@ -330,7 +330,7 @@ function closeTab(path) {
     if (next) { openFile(next); }
     else {
       swapping = true;
-      editor.swapDoc(CodeMirror.Doc('', null, 'lumina'));
+      editor.swapDoc(CodeMirror.Doc('', null));
       swapping = false;
       editor.setOption('readOnly', 'nocursor');
       $('#stFile').textContent = '—'; $('#stLang').textContent = '—'; $('#stPos').textContent = '';
@@ -473,7 +473,7 @@ function duplicateFile(path) {
   toast('Copie créée : ' + cand);
 }
 function resetEditorBlank() {
-  swapping = true; editor.swapDoc(CodeMirror.Doc('', null, 'lumina')); swapping = false;
+  swapping = true; editor.swapDoc(CodeMirror.Doc('', null)); swapping = false;
   editor.setOption('readOnly', 'nocursor');
   $('#stFile').textContent = '—'; $('#stLang').textContent = '—'; $('#stPos').textContent = '';
 }

@@ -863,6 +863,7 @@ function runPreview() {
   if (curPath && /\.(c|cc|cpp|cxx|h|hpp)$/i.test(curPath)) { runCFile(curPath); return; }
   if (curPath && /\.lua$/i.test(curPath)) { runLuaFile(curPath); return; }
   if (curPath && /\.js$/i.test(curPath)) { runJsFile(curPath); return; }
+  if (curPath && /\.cs$/i.test(curPath)) { runCSharpFile(curPath); return; }
   renderPreview();
 }
 
@@ -990,6 +991,7 @@ function termHelp() {
     '  gcc <fichier.c>       exécuter un fichier C/C++ (interpréteur JSCPP)',
     '  lua <fichier.lua>     exécuter un fichier Lua (Fengari)',
     '  node <fichier.js>     exécuter un fichier JavaScript (sans DOM)',
+    '  csc <fichier.cs>      exécuter un fichier C# (Roslyn + .NET WebAssembly)',
     '  git ...               init · status · add . · commit -m "..." · log · diff · branch · checkout · restore',
     '  theme [dark|light]    changer de thème',
     '  clear                 effacer le terminal',
@@ -1192,12 +1194,22 @@ function termExec(line) {
     return;
   }
 
+  if (cmd === 'csc' || cmd === 'csharp' || cmd === 'dotnet') {
+    if (cmd === 'dotnet' && (!a[0] || !/\.cs$/i.test(a[a.length - 1]))) { termPrint('dotnet : ici seule l\'exécution d\'un fichier .cs est disponible (ex. dotnet prog.cs).', 'term-muted'); return; }
+    if (!a[0]) { termPrint(cmd + ': usage : ' + cmd + ' <fichier.cs>', 'term-err'); return; }
+    t = termResolve(a[a.length - 1]);
+    if (!state.files[t]) { termPrint(cmd + ': fichier introuvable : ' + a[a.length - 1], 'term-err'); return; }
+    openFile(t); runCSharpFile(t);
+    termPrint('exécution C# lancée — résultat dans la Console', 'term-ok');
+    return;
+  }
+
   if (cmd === 'pip' || cmd === 'pip3') {
     termPrint("pip : impossible dans le navigateur — le Python intégré (Skulpt) a une bibliothèque standard limitée (math, random, json, time…).", 'term-muted');
     return;
   }
 
-  if (cmd === 'npm' || cmd === 'npx' || cmd === 'apt' || cmd === 'sudo' || cmd === 'make' || cmd === 'java' || cmd === 'javac' || cmd === 'dotnet' || cmd === 'cargo' || cmd === 'go' || cmd === 'ruby' || cmd === 'perl') {
+  if (cmd === 'npm' || cmd === 'npx' || cmd === 'apt' || cmd === 'sudo' || cmd === 'make' || cmd === 'java' || cmd === 'javac' || cmd === 'cargo' || cmd === 'go' || cmd === 'ruby' || cmd === 'perl') {
     termPrint(cmd + " : pas de système d'exploitation ici — le terminal est virtuel et limité aux fichiers du projet (HTML/CSS/JS, Python, PHP, C/C++, Lua).", 'term-muted');
     return;
   }
@@ -1580,6 +1592,57 @@ function runJsFile(path) {
   }
 }
 
+/* ============================================================
+   Exécution C# (csharp-wasm-runner : Roslyn + .NET en WebAssembly, CDN jsDelivr)
+   ============================================================ */
+var csState = 0;
+var csWaiters = [];
+var csCompiler = null;
+var CS_ESM = 'https://cdn.jsdelivr.net/npm/csharp-wasm-runner@0.0.3-a/dist/csharp-wasm-runner.esm.js';
+var CS_RT = 'https://cdn.jsdelivr.net/npm/csharp-wasm-runner@0.0.3-a/runtime/';
+
+function ensureCSharp(cb) {
+  if (csState === 2) { cb(null); return; }
+  csWaiters.push(cb);
+  if (csState === 1) return;
+  csState = 1;
+  (async function () {
+    try {
+      var mod = await import(CS_ESM);
+      var CS = mod.default || window.CSharpBrowserCompiler;
+      var comp = new CS({ runtimePath: CS_RT, basePath: CS_RT, autoInit: false });
+      await Promise.race([
+        comp.init(),
+        new Promise(function (_, rej) { setTimeout(function () { rej(new Error('délai de chargement dépassé (moteur C#)')); }, 240000); })
+      ]);
+      csCompiler = comp; csState = 2;
+      var w = csWaiters; csWaiters = []; w.forEach(function (f) { f(null); });
+    } catch (err) {
+      csState = 0;
+      var w2 = csWaiters; csWaiters = [];
+      w2.forEach(function (f) { f(err && err.message ? err.message : err); });
+    }
+  })();
+}
+function runCSharpFile(path) {
+  var f = state.files[path]; if (!f || f.t !== 'text') { toast('Fichier introuvable.'); return; }
+  $('#app').setAttribute('data-preview', 'open');
+  switchPvTab('console');
+  clearConsole();
+  addConsole('info', '▶ Exécution C# de ' + baseName(path) + ' (Roslyn + .NET WebAssembly ; premier lancement : chargement du moteur)…');
+  ensureCSharp(function (err) {
+    if (err) { addConsole('error', 'Moteur C# indisponible : ' + err); return; }
+    Promise.resolve(csCompiler.run(f.c)).then(function (res) {
+      if (res && !res.success && res.compileLog && res.compileLog.length) {
+        res.compileLog.forEach(function (l) { if (String(l).trim()) addConsole('error', String(l)); });
+      }
+      if (res && res.output && res.output.length) res.output.forEach(function (l) { addConsole('log', String(l)); });
+      if (res && res.success) addConsole('info', '✓ Exécution C# terminée.');
+      else addConsole('error', (res && res.error) ? res.error : 'Compilation C# échouée.');
+    }).catch(function (e) { addConsole('error', (e && e.message) ? e.message : String(e)); });
+  });
+}
+
 /* ---------------- Commandes (palette) ---------------- */
 function gotoLine() {
   ask('Aller à la ligne', '', 'numéro de ligne', 'Aller').then(function (v) {
@@ -1624,7 +1687,7 @@ function showAbout() {
     + '<h4>Raccourcis clavier</h4>'
     + '<ul><li>Ctrl+S : enregistrer</li><li>Ctrl+F / Ctrl+H : rechercher / remplacer</li><li>Ctrl+P et Ctrl+Maj+P : fichiers, commandes</li><li>Ctrl+Espace : suggestions</li><li>Ctrl+/ : commenter</li><li>Ctrl+Entrée : exécuter l\'aperçu</li></ul>'
     + '<h4>Langages reconnus</h4><p>HTML, CSS, JavaScript, JSX, TypeScript, JSON, Markdown, Python, PHP, SQL, XML, C, C++, Java, C#, Shell, YAML, Go, Rust, Lua.</p>'
-    + '<h4>Bon à savoir</h4><p>L\'aperçu exécute HTML, CSS, JavaScript et Markdown ; un fichier .py s\'exécute avec Python (moteur Skulpt chargé à la demande, bibliothèques limitées). PHP s\'exécute aussi (moteur php-wasm en WebAssembly, téléchargé au premier lancement). Un Git simplifié est intégré au terminal (git init, add, commit, log, diff, branch, checkout, restore) : dépôt local à ce navigateur, sans dépôt distant. C/C++ s\'exécutent avec l\'interpréteur JSCPP (programmes courants ; pas tout le C++), Lua avec Fengari, et JavaScript seul avec node fichier.js. Le terminal (onglet Terminal) pilote les fichiers du projet : ls, cd, cat, mkdir, touch, echo, rm, mv, cp, tree, open, run, help.</p>'
+    + '<h4>Bon à savoir</h4><p>L\'aperçu exécute HTML, CSS, JavaScript et Markdown ; un fichier .py s\'exécute avec Python (moteur Skulpt chargé à la demande, bibliothèques limitées). PHP s\'exécute aussi (moteur php-wasm en WebAssembly, téléchargé au premier lancement). Un Git simplifié est intégré au terminal (git init, add, commit, log, diff, branch, checkout, restore) : dépôt local à ce navigateur, sans dépôt distant. C/C++ s\'exécutent avec l\'interpréteur JSCPP (programmes courants ; pas tout le C++), Lua avec Fengari, et JavaScript seul avec node fichier.js. C# s\'exécute avec Roslyn et .NET WebAssembly (csc fichier.cs). Le terminal (onglet Terminal) pilote les fichiers du projet : ls, cd, cat, mkdir, touch, echo, rm, mv, cp, tree, open, run, help.</p>'
     + '</div>');
 }
 

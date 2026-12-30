@@ -859,6 +859,7 @@ function renderPreview() {
 function runPreview() {
   $('#app').setAttribute('data-preview', 'open');
   if (curPath && /\.py$/i.test(curPath)) { runPythonFile(curPath); return; }
+  if (curPath && /\.php$/i.test(curPath)) { runPhpFile(curPath); return; }
   renderPreview();
 }
 
@@ -981,6 +982,9 @@ function termHelp() {
     '  wc <fichier>          compter les lignes et les caractères',
     "  open <fichier>        ouvrir le fichier dans l'éditeur",
     '  run [fichier]         exécuter : HTML → aperçu, .py → Python',
+    '  python <fichier.py>   exécuter un fichier Python (moteur Skulpt)',
+    '  php <fichier.php>     exécuter un fichier PHP (moteur php-wasm)',
+    '  git ...               init · status · add . · commit -m "..." · log · diff · branch · checkout · restore',
     '  theme [dark|light]    changer de thème',
     '  clear                 effacer le terminal',
     '  date · whoami         informations'
@@ -1137,6 +1141,36 @@ function termExec(line) {
     return;
   }
 
+  if (cmd === 'python' || cmd === 'python3' || cmd === 'py') {
+    if (!a[0]) { termPrint('python: usage : python <fichier.py>', 'term-err'); return; }
+    t = termResolve(a[0]);
+    if (!state.files[t]) { termPrint('python: fichier introuvable : ' + a[0], 'term-err'); return; }
+    openFile(t); runPythonFile(t);
+    termPrint('exécution Python lancée — résultat dans la Console', 'term-ok');
+    return;
+  }
+
+  if (cmd === 'php') {
+    if (!a[0]) { termPrint('php: usage : php <fichier.php>', 'term-err'); return; }
+    t = termResolve(a[0]);
+    if (!state.files[t]) { termPrint('php: fichier introuvable : ' + a[0], 'term-err'); return; }
+    openFile(t); runPhpFile(t);
+    termPrint('exécution PHP lancée — résultat dans la Console', 'term-ok');
+    return;
+  }
+
+  if (cmd === 'pip' || cmd === 'pip3') {
+    termPrint("pip : impossible dans le navigateur — le Python intégré (Skulpt) a une bibliothèque standard limitée (math, random, json, time…).", 'term-muted');
+    return;
+  }
+
+  if (cmd === 'npm' || cmd === 'npx' || cmd === 'node' || cmd === 'apt' || cmd === 'sudo' || cmd === 'make' || cmd === 'gcc') {
+    termPrint(cmd + " : pas de système d'exploitation ici — le terminal est virtuel et limité aux fichiers du projet, à Python et à PHP.", 'term-muted');
+    return;
+  }
+
+  if (cmd === 'git') { gitExec(a); return; }
+
   if (cmd === 'theme') {
     if (a[0] === 'dark' || a[0] === 'light') { prefs.theme = a[0]; applyPrefs(); } else toggleTheme();
     termPrint('thème : ' + prefs.theme, 'term-ok');
@@ -1223,6 +1257,191 @@ function runPythonFile(path) {
   });
 }
 
+/* ============================================================
+   Exécution PHP (php-wasm, chargé à la demande depuis jsDelivr)
+   ============================================================ */
+var phpState = 0;
+var phpWaiters = [];
+var phpInstance = null;
+var phpLineBuf = '';
+
+function phpFeed(text, isErr) {
+  phpLineBuf += text;
+  var parts = phpLineBuf.split('\n');
+  phpLineBuf = parts.pop();
+  parts.forEach(function (l) { addConsole(isErr ? 'error' : 'log', l); });
+}
+function ensurePhp(cb) {
+  if (phpState === 2) { cb(null); return; }
+  phpWaiters.push(cb);
+  if (phpState === 1) return;
+  phpState = 1;
+  (async function () {
+    try {
+      var mod = await import('https://cdn.jsdelivr.net/npm/php-wasm/PhpWeb.mjs');
+      var php = new mod.PhpWeb();
+      php.addEventListener('output', function (e) { phpFeed(String(e.detail), false); });
+      php.addEventListener('error', function (e) { phpFeed(String(e.detail), true); });
+      await new Promise(function (res, rej) {
+        var done = false;
+        var timer = setTimeout(function () { if (!done) { done = true; rej(new Error('délai de chargement dépassé (php-wasm)')); } }, 240000);
+        php.addEventListener('ready', function () { if (!done) { done = true; clearTimeout(timer); res(); } });
+      });
+      phpInstance = php; phpState = 2;
+      var w = phpWaiters; phpWaiters = [];
+      w.forEach(function (f) { f(null); });
+    } catch (err) {
+      phpState = 0;
+      var w2 = phpWaiters; phpWaiters = [];
+      w2.forEach(function (f) { f(err); });
+    }
+  })();
+}
+function runPhpFile(path) {
+  var f = state.files[path]; if (!f || f.t !== 'text') { toast('Fichier introuvable.'); return; }
+  $('#app').setAttribute('data-preview', 'open');
+  switchPvTab('console');
+  clearConsole();
+  phpLineBuf = '';
+  addConsole('info', '▶ Exécution PHP de ' + baseName(path) + '…');
+  ensurePhp(function (err) {
+    if (err) { addConsole('error', 'Moteur PHP indisponible : ' + (err && err.message ? err.message : err)); return; }
+    var code = f.c;
+    if (!/<\?(php|=)/i.test(code)) code = '<?php\n' + code;
+    Promise.resolve(phpInstance.run(code)).then(function (ret) {
+      if (phpLineBuf) { addConsole('log', phpLineBuf); phpLineBuf = ''; }
+      addConsole('info', '✓ Exécution PHP terminée' + (ret === undefined || ret === null ? '.' : ' (code ' + ret + ').'));
+    }).catch(function (e) {
+      if (phpLineBuf) { addConsole('log', phpLineBuf); phpLineBuf = ''; }
+      addConsole('error', (e && e.toString) ? e.toString() : String(e));
+    });
+  });
+}
+
+/* ============================================================
+   Git simplifié (dépôt local au navigateur, stocké dans localStorage)
+   ============================================================ */
+var GIT_KEY = 'lumina_code_git_v1';
+function gitRead() {
+  try { var g = JSON.parse(localStorage.getItem(GIT_KEY) || 'null'); if (g && g.v === 1) return g; } catch (e) {}
+  return { v: 1, inited: false, head: 'main', branches: {}, commits: [], staged: [] };
+}
+function gitWrite(g) { try { localStorage.setItem(GIT_KEY, JSON.stringify(g)); return true; } catch (e) { return false; } }
+function gitHash(s) { var h = 5381; for (var i = 0; i < s.length; i++) { h = ((h * 33) ^ s.charCodeAt(i)) >>> 0; } return ('0000000' + h.toString(16)).slice(-7); }
+function gitHead(g) { if (!g.inited) return null; var b = g.branches[g.head] || []; return b.length ? g.commits[b[b.length - 1]] : null; }
+function gitFilesNow() { var out = {}; Object.keys(state.files).forEach(function (k) { out[k] = { t: state.files[k].t, c: state.files[k].c }; }); return out; }
+function gitChanges(g) {
+  var head = gitHead(g); var base = head ? head.files : {};
+  var added = [], modified = [], deleted = [];
+  Object.keys(state.files).forEach(function (k) { if (!base[k]) added.push(k); else if (base[k].c !== state.files[k].c) modified.push(k); });
+  Object.keys(base).forEach(function (k) { if (!state.files[k]) deleted.push(k); });
+  return { added: added, modified: modified, deleted: deleted, count: added.length + modified.length + deleted.length };
+}
+function gitRestoreFiles(files) {
+  state.files = {};
+  Object.keys(files).forEach(function (k) { state.files[k] = { t: files[k].t, c: files[k].c }; });
+  state.folders = [];
+  Object.keys(state.files).forEach(function (pp) { ensureFolder(parentOf(pp)); });
+  state.open = []; state.active = ''; docs = {}; curPath = '';
+  saveState(); renderTree(); renderTabs(); resetEditorBlank(); updateStatus();
+}
+function gitExec(args) {
+  var g = gitRead(); var sub = (args[0] || '').toLowerCase();
+  if (sub === '' || sub === 'help') { termPrint('git : init · status · add . · commit -m "message" · log · diff · branch [nom] · checkout <branche> · restore <fichier>'); return; }
+  if (sub === 'init') { if (g.inited) { termPrint('git: dépôt déjà initialisé.', 'term-muted'); return; } g = { v: 1, inited: true, head: 'main', branches: { main: [] }, commits: [], staged: [] }; gitWrite(g); termPrint('Dépôt Git initialisé dans ~ (branche main).', 'term-ok'); termPrint('Étapes : git add .  puis  git commit -m "mon message"', 'term-muted'); return; }
+  if (!g.inited) { termPrint('git: dépôt non initialisé — tapez « git init »', 'term-err'); return; }
+  if (sub === 'status') {
+    var ch = gitChanges(g);
+    termPrint('Sur la branche ' + g.head, 'term-ok');
+    if (g.staged.length) termPrint('À valider : ' + g.staged.join(', '), 'term-ok');
+    if (!ch.count) { termPrint('Rien à signaler : le dossier de travail est propre.', 'term-muted'); return; }
+    ch.modified.forEach(function (f) { termPrint('  modifié : ' + f, 'term-warn'); });
+    ch.added.forEach(function (f) { termPrint('  non suivi : ' + f, 'term-warn'); });
+    ch.deleted.forEach(function (f) { termPrint('  supprimé : ' + f, 'term-warn'); });
+    return;
+  }
+  if (sub === 'add') {
+    var what = args.slice(1);
+    if (!what.length) { termPrint('git add: usage : git add . | git add <fichier>', 'term-err'); return; }
+    if (what.indexOf('.') >= 0 || what.indexOf('-A') >= 0 || what.indexOf('--all') >= 0) { g.staged = Object.keys(state.files); }
+    else { what.forEach(function (pp) { var r = termResolve(pp); if (state.files[r] && g.staged.indexOf(r) < 0) g.staged.push(r); }); }
+    gitWrite(g);
+    termPrint(g.staged.length + ' fichier(s) prêt(s) à être validé(s).', 'term-muted');
+    return;
+  }
+  if (sub === 'commit') {
+    var msg = '';
+    if (args[1] === '-m' || args[1] === '--message') msg = args.slice(2).join(' ');
+    if (!msg) { termPrint('git commit: usage : git commit -m "message"', 'term-err'); return; }
+    if (!g.staged.length) { termPrint("git commit: rien dans l'index (faites git add .).", 'term-err'); return; }
+    var snap = gitFilesNow();
+    var prev = gitHead(g);
+    var id = gitHash(JSON.stringify(snap) + Date.now() + msg);
+    g.commits.push({ id: id, msg: msg, date: new Date().toISOString(), files: snap, parent: prev ? prev.id : null });
+    if (!g.branches[g.head]) g.branches[g.head] = [];
+    g.branches[g.head].push(g.commits.length - 1);
+    g.staged = [];
+    if (!gitWrite(g)) { termPrint('git: stockage local plein — impossible d\'enregistrer ce commit.', 'term-err'); return; }
+    termPrint('[' + g.head + ' ' + id + '] ' + msg, 'term-ok');
+    return;
+  }
+  if (sub === 'log') {
+    var br = g.branches[g.head] || [];
+    if (!br.length) { termPrint('git log: aucun commit pour le moment.', 'term-muted'); return; }
+    for (var i = br.length - 1; i >= 0; i--) { var c = g.commits[br[i]]; termPrint(c.id + '  ' + c.date.slice(0, 16).replace('T', ' ') + '  ' + c.msg); }
+    return;
+  }
+  if (sub === 'diff') {
+    var hd = gitHead(g); if (!hd) { termPrint('git diff: aucun commit à comparer.', 'term-muted'); return; }
+    var changed = 0;
+    Object.keys(state.files).forEach(function (k) {
+      var old = hd.files[k]; if (old && old.c === state.files[k].c) return;
+      changed++;
+      if (!old) { termPrint('+++ nouveau fichier : ' + k, 'term-ok'); return; }
+      var o = String(old.c).split('\n'), n = String(state.files[k].c).split('\n');
+      var plus = 0, minus = 0; var max = Math.max(o.length, n.length);
+      for (var j = 0; j < max; j++) { if (o[j] !== n[j]) { if (j < o.length) minus++; if (j < n.length) plus++; } }
+      termPrint('fichier modifié : ' + k + '  (+' + plus + ' / -' + minus + ' lignes)', 'term-warn');
+    });
+    Object.keys(hd.files).forEach(function (k) { if (!state.files[k]) { changed++; termPrint('--- supprimé : ' + k, 'term-err'); } });
+    if (!changed) termPrint('git diff: aucune différence avec le dernier commit.', 'term-muted');
+    return;
+  }
+  if (sub === 'branch') {
+    var nm = args[1];
+    if (!nm) { Object.keys(g.branches).forEach(function (b) { termPrint((b === g.head ? '* ' : '  ') + b); }); return; }
+    if (g.branches[nm]) { termPrint('git branch: existe déjà : ' + nm, 'term-err'); return; }
+    g.branches[nm] = (g.branches[g.head] || []).slice();
+    gitWrite(g); termPrint('Branche « ' + nm + ' » créée.', 'term-ok');
+    return;
+  }
+  if (sub === 'restore' || (sub === 'checkout' && args[1] === '--')) {
+    var fp = termResolve(sub === 'restore' ? args[1] : args[2]);
+    var hd2 = gitHead(g);
+    if (!fp || !hd2 || !hd2.files[fp]) { termPrint('git restore: fichier absent du dernier commit.', 'term-err'); return; }
+    state.files[fp] = { t: hd2.files[fp].t, c: hd2.files[fp].c };
+    if (docs[fp]) docs[fp].setValue(state.files[fp].c);
+    saveState(); renderTree(); updateStatus();
+    termPrint('« ' + fp + ' » restauré depuis le dernier commit.', 'term-ok');
+    return;
+  }
+  if (sub === 'checkout') {
+    var target = args[1];
+    if (!target) { termPrint('git checkout: usage : git checkout <branche>', 'term-err'); return; }
+    if (!g.branches[target]) { termPrint('git checkout: branche inconnue : ' + target, 'term-err'); return; }
+    g.head = target; gitWrite(g);
+    var br2 = g.branches[target] || [];
+    if (br2.length) { var c2 = g.commits[br2[br2.length - 1]]; gitRestoreFiles(c2.files); termPrint('Basculé sur la branche « ' + target + ' » (' + c2.id + ').', 'term-ok'); }
+    else termPrint('Basculé sur la branche « ' + target + ' » (aucun commit).', 'term-ok');
+    return;
+  }
+  if (sub === 'push' || sub === 'pull' || sub === 'fetch' || sub === 'clone' || sub === 'remote') {
+    termPrint('git ' + sub + ' : les dépôts distants (GitHub…) demandent un compte et un jeton — ce dépôt reste local à ce navigateur.', 'term-err');
+    return;
+  }
+  termPrint('git ' + sub + ' : non pris en charge ici. Commandes : init, status, add, commit, log, diff, branch, checkout, restore.', 'term-err');
+}
+
 /* ---------------- Commandes (palette) ---------------- */
 function gotoLine() {
   ask('Aller à la ligne', '', 'numéro de ligne', 'Aller').then(function (v) {
@@ -1267,7 +1486,7 @@ function showAbout() {
     + '<h4>Raccourcis clavier</h4>'
     + '<ul><li>Ctrl+S : enregistrer</li><li>Ctrl+F / Ctrl+H : rechercher / remplacer</li><li>Ctrl+P et Ctrl+Maj+P : fichiers, commandes</li><li>Ctrl+Espace : suggestions</li><li>Ctrl+/ : commenter</li><li>Ctrl+Entrée : exécuter l\'aperçu</li></ul>'
     + '<h4>Langages reconnus</h4><p>HTML, CSS, JavaScript, JSX, TypeScript, JSON, Markdown, Python, PHP, SQL, XML, C, C++, Java, C#, Shell, YAML, Go, Rust, Lua.</p>'
-    + '<h4>Bon à savoir</h4><p>L\'aperçu exécute HTML, CSS, JavaScript et Markdown ; un fichier .py s\'exécute avec Python (moteur Skulpt chargé à la demande, bibliothèques limitées). PHP et les autres langages restent en coloration seule. Le terminal (onglet Terminal) pilote les fichiers du projet : ls, cd, cat, mkdir, touch, echo, rm, mv, cp, tree, open, run, help.</p>'
+    + '<h4>Bon à savoir</h4><p>L\'aperçu exécute HTML, CSS, JavaScript et Markdown ; un fichier .py s\'exécute avec Python (moteur Skulpt chargé à la demande, bibliothèques limitées). PHP s\'exécute aussi (moteur php-wasm en WebAssembly, téléchargé au premier lancement). Un Git simplifié est intégré au terminal (git init, add, commit, log, diff, branch, checkout, restore) : dépôt local à ce navigateur, sans dépôt distant. Le terminal (onglet Terminal) pilote les fichiers du projet : ls, cd, cat, mkdir, touch, echo, rm, mv, cp, tree, open, run, help.</p>'
     + '</div>');
 }
 

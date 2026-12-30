@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="fr" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0e14">
+<meta name="description" content="Lumina Code — éditeur de code gratuit dans le navigateur : HTML, CSS, JavaScript, Python et plus, avec aperçu en direct, console et export ZIP.">
+<title>Lumina Code — votre éditeur de code</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="vendor/cm/lumina-cm.css">
+<link rel="stylesheet" href="app.css">
+<script>
+try {
+  var __p = JSON.parse(localStorage.getItem('lumina_code_prefs_v1') || 'null');
+  if (__p && __p.theme) document.documentElement.setAttribute('data-theme', __p.theme);
+  if (__p && __p.fontSize) document.documentElement.style.setProperty('--code-size', __p.fontSize + 'px');
+} catch (e) {}
+</script>
+</head>
+<body>
+
+<div id="app" data-sidebar="closed" data-preview="closed">
+
+  <header class="topbar">
+    <button class="icon-btn" id="btnMenu" aria-label="Ouvrir l'explorateur" title="Explorateur">☰</button>
+    <div class="brand" aria-label="Lumina Code">
+      <span class="brand-mark">L</span>
+      <span class="brand-name">Lumina <b>Code</b></span>
+    </div>
+    <button class="project-pill" id="projectName" title="Renommer le projet">mon-premier-site</button>
+    <div class="top-spacer"></div>
+    <button class="ghost-btn only-desktop" id="btnUndo" title="Annuler (Ctrl+Z)" aria-label="Annuler">↶</button>
+    <button class="ghost-btn only-desktop" id="btnRedo" title="Rétablir (Ctrl+Y)" aria-label="Rétablir">↷</button>
+    <button class="ghost-btn only-desktop" id="btnPalette" title="Fichiers et commandes (Ctrl+P)" aria-label="Palette de commandes">⌘</button>
+    <button class="primary-btn" id="btnRun" title="Exécuter (Ctrl+Entrée)"><span class="run-ico">▶</span><span class="run-txt">Exécuter</span></button>
+    <button class="icon-btn" id="btnMore" aria-label="Plus d'options" title="Plus">⋯</button>
+  </header>
+
+  <aside id="sidebar" aria-label="Explorateur de fichiers">
+    <div class="side-head">
+      <span class="side-title">Explorateur</span>
+      <div class="side-actions">
+        <button class="icon-btn sm" id="btnNewFile" title="Nouveau fichier" aria-label="Nouveau fichier">＋</button>
+        <button class="icon-btn sm" id="btnNewFolder" title="Nouveau dossier" aria-label="Nouveau dossier">🗀</button>
+      </div>
+    </div>
+    <div id="fileTree" class="tree"></div>
+    <div class="side-foot">
+      <button class="side-link" id="btnImportFile">Importer un fichier</button>
+      <button class="side-link" id="btnImportZip">Importer un ZIP</button>
+      <button class="side-link" id="btnExportZip">Exporter en ZIP</button>
+    </div>
+  </aside>
+  <div id="scrim"></div>
+
+  <main id="main">
+    <div id="tabbar" role="tablist"></div>
+    <div id="work">
+      <section id="editorPane" aria-label="Éditeur">
+        <div id="editorHost"></div>
+        <div id="imageView" hidden><img id="imageEl" alt="Aperçu de l'image"></div>
+      </section>
+      <aside id="previewPane" aria-label="Aperçu">
+        <div class="preview-head">
+          <div class="pv-tabs">
+            <button class="pv-tab active" data-pvt="preview">Aperçu</button>
+            <button class="pv-tab" data-pvt="console">Console <span id="consoleBadge" class="badge" hidden></span></button>
+          </div>
+          <div class="pv-actions">
+            <button class="icon-btn sm" id="btnReload" title="Relancer l'aperçu" aria-label="Relancer">⟳</button>
+            <button class="icon-btn sm" id="btnClosePreview" title="Fermer l'aperçu" aria-label="Fermer l'aperçu">✕</button>
+          </div>
+        </div>
+        <div class="pv-body">
+          <iframe id="previewFrame" title="Aperçu du code" sandbox="allow-scripts allow-same-origin allow-modals allow-forms allow-popups"></iframe>
+          <div id="consolePane" hidden>
+            <div id="consoleOut"></div>
+            <button id="btnClearConsole" class="side-link">Effacer la console</button>
+          </div>
+        </div>
+      </aside>
+    </div>
+    <div id="keybar" aria-label="Caractères rapides"></div>
+    <footer id="statusbar">
+      <span class="st-item" id="stFile">—</span>
+      <span class="st-item st-lang" id="stLang">—</span>
+      <span class="st-item" id="stPos">Ln 1, Col 1</span>
+      <span class="st-item st-save" id="stSave">Enregistré</span>
+    </footer>
+  </main>
+</div>
+
+<div id="sheet" class="overlay" hidden>
+  <div class="sheet-card" role="dialog" aria-modal="true">
+    <div class="sheet-grip"></div>
+    <div class="sheet-title" id="sheetTitle">Options</div>
+    <div id="sheetBody" class="sheet-body"></div>
+  </div>
+</div>
+
+<div id="dialog" class="overlay" hidden>
+  <div class="dialog-card" role="dialog" aria-modal="true" aria-labelledby="dlgTitle">
+    <h3 id="dlgTitle"></h3>
+    <p id="dlgMsg" hidden></p>
+    <input id="dlgInput" type="text" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <div class="dlg-actions">
+      <button id="dlgCancel" class="ghost-btn">Annuler</button>
+      <button id="dlgOk" class="primary-btn">Valider</button>
+    </div>
+  </div>
+</div>
+
+<div id="palette" class="overlay" hidden>
+  <div class="palette-card" role="dialog" aria-modal="true">
+    <input id="paletteInput" type="text" placeholder="Aller à un fichier…" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <div id="paletteList" class="palette-list"></div>
+  </div>
+</div>
+
+<div id="toast" role="status" aria-live="polite"></div>
+
+<input type="file" id="fileZip" accept=".zip,application/zip" hidden>
+<input type="file" id="fileAny" multiple hidden>
+
+<script src="vendor/cm/codemirror.min.js"></script>
+<script src="vendor/cm/mode/xml.min.js"></script>
+<script src="vendor/cm/mode/javascript.min.js"></script>
+<script src="vendor/cm/mode/css.min.js"></script>
+<script src="vendor/cm/mode/htmlmixed.min.js"></script>
+<script src="vendor/cm/mode/python.min.js"></script>
+<script src="vendor/cm/mode/markdown.min.js"></script>
+<script src="vendor/cm/mode/sql.min.js"></script>
+<script src="vendor/cm/mode/php.min.js"></script>
+<script src="vendor/cm/mode/clike.min.js"></script>
+<script src="vendor/cm/mode/shell.min.js"></script>
+<script src="vendor/cm/mode/yaml.min.js"></script>
+<script src="vendor/cm/mode/go.min.js"></script>
+<script src="vendor/cm/mode/rust.min.js"></script>
+<script src="vendor/cm/mode/lua.min.js"></script>
+<script src="vendor/cm/addon/searchcursor.min.js"></script>
+<script src="vendor/cm/addon/search.min.js"></script>
+<script src="vendor/cm/addon/dialog.min.js"></script>
+<script src="vendor/cm/addon/closebrackets.min.js"></script>
+<script src="vendor/cm/addon/matchbrackets.min.js"></script>
+<script src="vendor/cm/addon/matchtags.min.js"></script>
+<script src="vendor/cm/addon/closetag.min.js"></script>
+<script src="vendor/cm/addon/activeline.min.js"></script>
+<script src="vendor/cm/addon/showhint.min.js"></script>
+<script src="vendor/cm/addon/anywordhint.min.js"></script>
+<script src="vendor/cm/addon/foldcode.min.js"></script>
+<script src="vendor/cm/addon/bracefold.min.js"></script>
+<script src="vendor/cm/addon/foldgutter.min.js"></script>
+<script src="vendor/cm/addon/comment.min.js"></script>
+<script src="vendor/cm/addon/continuelist.min.js"></script>
+<script src="vendor/jszip.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
